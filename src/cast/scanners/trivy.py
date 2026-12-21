@@ -338,6 +338,9 @@ class TrivyScanner(Scanner):
         if target.kind == "dockerfile":
             self.ui.say("проверяю Dockerfile")
             return self._parse(self._scan_dockerfile(binary, Path(target.value).expanduser()))
+        if target.kind == "config" and target.subtype == "docker-compose":
+            self.ui.say("проверяю Docker Compose по правилам Rego проекта cast")
+            return self._scan_compose(binary, Path(target.value).expanduser())
         if target.kind == "config":
             # только ошибки конфигурации: база уязвимостей не нужна
             self.ui.say(f"проверяю конфигурацию {target.value}")
@@ -380,6 +383,29 @@ class TrivyScanner(Scanner):
         if target.kind == "cluster" and os.getenv("CAST_DEMO_KIND") == "1":
             return self._parse(self._demo_cluster(binary))
         return self._parse(self._run(self.command(binary, target)))
+
+    def _scan_compose(self, binary: str, path: Path) -> list[Finding]:
+        """Проверяем только указанный YAML. PASS обязателен для контроля охвата."""
+        policies = Path(__file__).resolve().parents[1] / "policies" / "compose"
+        raw = self._run([binary, "config", "--quiet", "--format", "json",
+                         "--skip-check-update", "--misconfig-scanners", "yaml",
+                         "--config-check", str(policies), "--check-namespaces", "cast",
+                         "--include-non-failures", str(path.resolve())])
+        try:
+            checks = [m for r in json.loads(raw).get("Results") or []
+                      for m in r.get("Misconfigurations") or []
+                      if (m.get("Namespace") or "").startswith("cast.compose.")]
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise ScannerError("Ошибка формата отчёта Trivy по Compose") from exc
+        expected = {f"CAST-CMP-{i:03d}" for i in range(6)}
+        done = {m.get("ID") for m in checks if m.get("Status") in ("PASS", "FAIL")}
+        if expected - done:
+            raise ScannerError("Не все правила Compose выполнены. Проверьте YAML, версию "
+                               "Trivy и наличие файлов Rego. Нет результатов: "
+                               + ", ".join(sorted(expected - done)))
+        if any(m["ID"] == "CAST-CMP-000" and m["Status"] != "PASS" for m in checks):
+            raise ScannerError("В Compose нужен непустой раздел services с описаниями сервисов.")
+        return self._parse(raw)
 
     def _demo_cluster(self, binary: str) -> str:
         """Один полный проход по временному kind, включая узел и образы."""

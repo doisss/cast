@@ -114,7 +114,7 @@ CAST — Container Automated Security Testing
                              (в том числе Dockerfile внутри)
   Dockerfile   trivy         ошибки конфигурации
   конфигурация trivy         ошибки конфигурации (trivy config). Для
-                             docker-compose в Trivy проверок нет: отчёт пустой
+                             Docker Compose применяются правила Rego проекта cast
   архив образа trivy         уязвимости в пакетах, секреты (trivy image --input)
   корневая ФС  trivy         уязвимости в пакетах, секреты (trivy rootfs)
   репозиторий  trivy         уязвимые зависимости, секреты (trivy repository)

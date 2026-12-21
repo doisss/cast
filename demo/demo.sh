@@ -189,7 +189,7 @@ if [ "$MODE" != basic ]; then
     add "Манифест Kubernetes, Trivy: config" user "scan${US}deploy.yaml"
     add "Terraform, Trivy: config" user "scan${US}main.tf"
     add "Helm-чарт по файлу Chart.yaml, Trivy: config" user "scan${US}helm-chart/Chart.yaml"
-    add "docker-compose, Trivy: config (проверок для compose у Trivy нет)" user "scan${US}docker-compose.yml"
+    add "Docker Compose: проверка настроек по правилам Rego проекта cast" user "scan${US}docker-compose.yml"
     add "Корневая ФС (распакованная ОС), Trivy: rootfs" user "scan${US}./rootfs"
     [ "$SKIP_REPO" -eq 1 ] || add "Git-репозиторий по ссылке, Trivy: repository" user "scan${US}https://github.com/aquasecurity/trivy-ci-test"
     add "SBOM (список пакетов CycloneDX), Trivy: sbom" user "scan${US}sbom.cdx.json"

@@ -78,9 +78,9 @@ def test_config_files_are_recognised(here, name, content, subtype):
     assert (t.kind, t.subtype) == ("config", subtype)
 
 
-def test_compose_gets_honest_note_about_empty_report(here):
+def test_compose_explains_rego_scope(here):
     (here / "docker-compose.yml").write_text("services: {}\n")
-    assert any("docker-compose" in n and "пуст" in n for n in resolve_target(["docker-compose.yml"]).notes)
+    assert any("Docker Compose" in n and "Rego" in n for n in resolve_target(["docker-compose.yml"]).notes)
 
 
 def test_helm_chart_file_and_folder_are_config(here):
@@ -309,9 +309,9 @@ def test_empty_compose_report_does_not_claim_no_problems():
     buf = StringIO()
     console_report.render(result, console=Console(file=buf, width=200, force_terminal=False))
     out = buf.getvalue()
-    assert "Проблем не найдено" not in out and "проверок для docker-compose" in out
+    assert "Проблем не найдено" not in out and "правилам cast для Docker Compose" in out
     html = html_report.render_html(result)
-    assert "Проблем не найдено" not in html and "docker-compose" in html
+    assert "Проблем не найдено" not in html and "правилам cast для Docker Compose" in html
 
 
 def test_oci_archive_without_manifest_is_unpacked_for_trivy(trivy_cmds, here):

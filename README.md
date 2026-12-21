@@ -102,7 +102,7 @@ cast scan deploy.yaml        # файл Kubernetes
 cast scan main.tf            # файл Terraform
 cast scan ./chart            # Helm-чарт
 cast scan stack.yaml         # шаблон CloudFormation
-cast scan docker-compose.yml # Trivy 0.75.0 не имеет правил для Compose
+cast scan docker-compose.yml # настройки Compose по правилам Rego проекта cast
 cast scan alpine.tar         # образ, сохранённый в файл (docker save)
 cast scan sbom.cdx.json      # список компонентов SBOM (CycloneDX, SPDX)
 cast scan /                  # вся файловая система текущей машины
@@ -167,6 +167,18 @@ cast -h                                 # справка
 - При проверке `/` Trivy может скачать большую базу Java (больше 700 МБ). Если в
   `/tmp` мало места, запускайте так: `TMPDIR=~/tmp-trivy cast scan /`. Папку
   `~/tmp-trivy` создайте заранее.
+
+## Docker Compose
+
+Команда `cast scan docker-compose.yaml` передаёт один YAML-файл в Trivy.
+В комплекте cast есть правила Rego для привилегированного режима,
+подключения docker.sock, сети и PID хоста, а также полномочий SYS_ADMIN и ALL.
+Они проверяют явные настройки сервисов. Docker Compose и отдельный OPA не требуются.
+Контейнеры не запускаются. Подстановка переменных, объединение файлов, проверка
+всей схемы Compose и сканирование пакетов образов в эту проверку не входят.
+
+Если Trivy не вернул результаты всех правил или раздел services некорректен,
+cast сообщает об ошибке проверки. Правила находятся в `src/cast/policies/compose`.
 
 ## Веб-интерфейс
 

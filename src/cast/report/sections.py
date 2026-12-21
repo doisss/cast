@@ -79,8 +79,7 @@ def empty_note(result: ScanResult) -> str:
     """Что сказать вместо «Проблем не найдено», если пустой результат ничего не значит."""
     target = result.target
     if target and target.kind == "config" and target.subtype == "docker-compose":
-        return ("Trivy ничего не вернул: проверок для docker-compose в нём нет. "
-                "Это не значит, что ошибок нет.")
+        return "Нарушений по правилам cast для Docker Compose не обнаружено."
     return ""
 
 
