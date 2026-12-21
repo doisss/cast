@@ -367,3 +367,48 @@ def test_cluster_default_endpoint_refused():
     msg = _explain_failure(1, 'failed getting k8s cluster: Get "http://localhost:8080/version": '
                               'dial tcp [::1]:8080: connect: connection refused')
     assert "localhost:8080" in msg and "KUBECONFIG" in msg and "--skip-cluster" in msg
+
+
+@pytest.mark.parametrize("deadline", [False, True])
+def test_demo_cluster_single_full_scan(monkeypatch, deadline):
+    from cast.scanners import trivy
+    calls = []
+
+    def fake(cmd, on_line):
+        calls.append(cmd)
+        on_line("INFO Scanning K8s...")
+        if deadline:
+            return 1, "", "GET https://registry/path?token=private context deadline exceeded"
+        return 0, '{"Resources":[]}', ""
+
+    monkeypatch.setenv("CAST_DEMO_KIND", "1")
+    monkeypatch.setattr(trivy, "find_binary", lambda *args: "trivy")
+    monkeypatch.setattr(trivy, "_db_needs_update", lambda: False)
+    monkeypatch.setattr(trivy, "_exec", fake)
+    scanner = TrivyScanner()
+    target = Target("cluster", "cluster")
+    if deadline:
+        with pytest.raises(trivy.ScannerError, match="анализ ресурсов и образов.*deadline") as err:
+            scanner.scan_target(target)
+        assert "private" not in str(err.value)
+    else:
+        assert scanner.scan_target(target) == []
+    assert len(calls) == 1
+    cmd = calls[0]
+    assert cmd[1] == "kubernetes"
+    assert "--skip-images" not in cmd and "--disable-node-collector" not in cmd
+    assert cmd[cmd.index("--parallel") + 1] == "2"
+
+
+def test_demo_cluster_does_not_retry_auth_failure(monkeypatch):
+    from cast.scanners import trivy
+    calls = []
+
+    def denied(cmd, on_line):
+        calls.append(cmd)
+        return 1, "", "Unauthorized"
+
+    monkeypatch.setattr(trivy, "_exec", denied)
+    with pytest.raises(trivy.ScannerError, match="Unauthorized"):
+        TrivyScanner()._demo_cluster("trivy")
+    assert len(calls) == 1

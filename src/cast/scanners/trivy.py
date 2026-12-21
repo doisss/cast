@@ -13,6 +13,8 @@ import json
 import os
 import re
 import shutil
+import sys
+import time
 import subprocess
 import tarfile
 import threading
@@ -28,6 +30,13 @@ from cast.utils import find_all_binaries, find_binary
 TRIVY_INSTALL_HINT = (
     "https://aquasecurity.github.io/trivy/latest/getting-started/installation/"
 )
+
+
+def _deadline_detail(stderr: str) -> str:
+    line = next((line for line in reversed(stderr.splitlines())
+                 if "context deadline exceeded" in line.lower()), "context deadline exceeded")
+    # Не записываем в журнал временные ссылки с параметрами доступа к слоям.
+    return re.sub(r"https?://\S+", "<URL>", line)[-400:]
 
 
 def _explain_failure(returncode: int, stderr: str) -> str:
@@ -65,8 +74,7 @@ def _explain_failure(returncode: int, stderr: str) -> str:
     if "could not parse reference" in low:
         return "некорректное имя образа — укажите имя:тег, например alpine:3.19"
     if "context deadline exceeded" in low:
-        return ("Trivy не уложился во время (машина медленная или занята). "
-                "Повторите запуск: уже скачанные слои и база берутся из кэша")
+        return "Истекло время проверки. Trivy: " + _deadline_detail(text)
     if "unable to find the specified image" in text:
         return "образ не найден ни локально, ни в реестре — проверьте имя и тег"
     if "kubeconfig" in low or "k8s cluster" in low or "kubernetes cluster" in low:
@@ -159,7 +167,6 @@ def _download(cmd: list[str], on_progress, timeout: int = 1800) -> tuple[int, st
     Возвращает (код возврата, последняя строка вывода без полосы — для сообщения об ошибке)."""
     import pty
     import select
-    import time
 
     master, slave = pty.openpty()
     try:
@@ -244,6 +251,7 @@ def _exec(cmd: list[str], on_line=None) -> tuple[int, str, str]:
         proc.wait(timeout=_wait_limit(cmd))
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait()
         raise
     for th in threads:
         th.join(timeout=5)
@@ -369,7 +377,50 @@ class TrivyScanner(Scanner):
         self.ui.say(what)
         if target.kind == "archive" and _is_oci_only_archive(Path(target.value).expanduser()):
             return self._parse(self._scan_oci_archive(binary, target))
+        if target.kind == "cluster" and os.getenv("CAST_DEMO_KIND") == "1":
+            return self._parse(self._demo_cluster(binary))
         return self._parse(self._run(self.command(binary, target)))
+
+    def _demo_cluster(self, binary: str) -> str:
+        """Один полный проход по временному kind, включая узел и образы."""
+        cmd = [binary, "kubernetes", "--format", "json", "--skip-db-update",
+               "--timeout", "10m", "--parallel", "2"]
+        started = time.monotonic()
+        stopped = threading.Event()
+        phase = "подключение к API и запуск сборщика данных узла"
+
+        def report(message):
+            print(f"  Kubernetes · {message}", file=sys.stderr, flush=True)
+
+        def observe(line):
+            nonlocal phase
+            if "Scanning K8s" in line:
+                phase = "анализ ресурсов и образов"
+                report(phase)
+            self._narrate(line)
+
+        def heartbeat():
+            while not stopped.wait(30):
+                report(f"{phase}, прошло {int(time.monotonic() - started)} с")
+
+        report(f"{phase}. Лимит Trivy 10 мин.")
+        timer = threading.Thread(target=heartbeat, daemon=True)
+        timer.start()
+        try:
+            code, out, err = _exec(cmd, observe)
+        except subprocess.TimeoutExpired as exc:
+            raise ScannerError(f"Trivy остановлен через {exc.timeout:.0f} с. Этап: {phase}") from exc
+        except OSError as exc:
+            raise ScannerError(f"не удалось запустить trivy: {exc}") from exc
+        finally:
+            stopped.set()
+            timer.join()
+        if code != 0:
+            detail = _explain_failure(code, err)
+            if code == -9:
+                detail = "процесс Trivy завершён сигналом SIGKILL. Проверьте журнал ядра на OOM"
+            raise ScannerError(f"Этап: {phase}. {detail}")
+        return out
 
     @staticmethod
     def command(binary: str, target) -> list[str]:

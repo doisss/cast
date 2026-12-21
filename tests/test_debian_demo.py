@@ -145,6 +145,11 @@ esac
     stub(tmp_path / "cast", """
 if [ "$1" = -v ]; then echo cast-test; exit; fi
 test "$CAST_SKIP_AUTO_HOST" = 1 || exit 72
+if [ "${2:-}" = cluster ] && [ ! -f "$HOME/config" ]; then
+    test "${CAST_DEMO_KIND:-}" = 1 || exit 73
+else
+    test "${CAST_DEMO_KIND:-}" != 1 || exit 74
+fi
 if [ "${2:-}" = cluster ] && [ "$FAIL" = cluster ]; then exit 2; fi
 if [ "${2:-}" = ./myapp ] || [[ "${2:-}" == https:* ]]; then exit 1; fi
 exit 0
@@ -223,7 +228,7 @@ def test_full_run_requires_sixteen_completed_steps(tmp_path, configured, failure
 def test_failed_kind_cleanup(tmp_path):
     r, rows, calls = demo(tmp_path, fail="kind")
     assert r.returncode != 0 and not rows
-    assert "kind delete cluster" in calls and "--skip-cluster" in r.stdout + r.stderr
+    assert "kind delete cluster" in calls and "Не удалось создать" in r.stdout + r.stderr
 
 
 def test_bootstrap_no_docker_group(tmp_path):

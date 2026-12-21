@@ -89,6 +89,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/cast-demo.XXXXXX")" || die "не удалос
 CONTAINER="" ROOTFS_ID="" DEMO_KIND=""
 cleanup() {
     if [ -n "$DEMO_KIND" ]; then
+        say "  Удаляю временный кластер $DEMO_KIND. Docker может запросить пароль sudo."
         run_kind delete cluster --name "$DEMO_KIND" --kubeconfig "$WORK/kubeconfig" ||
             echo "Не удалось удалить временный кластер $DEMO_KIND" >&2
     fi
@@ -165,10 +166,6 @@ if [ "$MODE" != basic ]; then
         say "  Пропуск образа диска: нет mkfs.ext4 (пакет e2fsprogs)."
     fi
 fi
-if [ "$MODE" != basic ] && [ "$SKIP_CLUSTER" -eq 0 ] && ! has_kubeconfig; then
-    source "$HERE/cluster.sh" || die "нет файла demo/cluster.sh"
-    prepare_cluster || die "Не удалось подготовить Kubernetes. Проверьте сеть и место на диске или добавьте --skip-cluster."
-fi
 say "${G}  готово${Z}"
 
 # ------------------------------------------------------------ показ
@@ -215,12 +212,20 @@ for step in "${STEPS[@]}"; do
     say "${C}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${Z}"
     say "${C}${B} $N/$TOTAL  $title${Z}"
     if [ "$PAUSE" -eq 1 ]; then printf '%s(Enter — выполнить)%s' "$D" "$Z"; read -r _ </dev/tty; fi
+    if [ "${args[1]:-}" = cluster ] && ! has_kubeconfig; then
+        source "$HERE/cluster.sh" || die "нет файла demo/cluster.sh"
+        prepare_cluster || die "Не удалось создать временный kind. Проверьте вывод выше. Журнал: $LOG"
+        CAST_ENV+=(CAST_DEMO_KIND=1)
+    fi
     say "${B}\$ $shown ${args[*]}${Z}"
     start=$(date +%s)
     # env — потому что sudo сбрасывает переменные окружения
     # Проверка хоста уже есть отдельным шагом.
     "${prefix[@]}" env CAST_SKIP_AUTO_HOST=1 ${CAST_ENV[@]+"${CAST_ENV[@]}"} "$CAST_BIN" "${args[@]}"
     rc=$?
+    if [ "${args[1]:-}" = cluster ] && [ "$rc" -ge 2 ]; then
+        say "Проверка кластера не завершена. Журнал: $LOG"
+    fi
     secs=$(( $(date +%s) - start ))
     case $rc in
         0) meaning="${G}0 — проверка выполнена, critical нет${Z}" ;;
