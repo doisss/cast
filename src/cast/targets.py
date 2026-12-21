@@ -26,7 +26,7 @@ deploy.yaml), которого нет на диске, — ошибка «фай
           | config ПУТЬ | rootfs ПУТЬ | archive ФАЙЛ | sbom ФАЙЛ | vm ФАЙЛ | repo URL | cluster
 
 Слова host, cluster, image, container, dockerfile, fs, config, rootfs, archive, sbom, vm,
-repo зарезервированы.
+repo, compose зарезервированы.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 RESERVED_WORDS = ("host", "cluster", "image", "container", "dockerfile", "fs",
-                  "config", "rootfs", "archive", "sbom", "vm", "repo")
+                  "config", "rootfs", "archive", "sbom", "vm", "repo", "compose")
 KINDS = ("image", "container", "dockerfile", "fs", "host",
          "archive", "config", "rootfs", "repo", "sbom", "vm", "cluster")
 
@@ -95,8 +95,17 @@ class Target:
     image_missing: bool = False         # образа нет локально: Trivy скачает его сам
     subtype: str | None = None          # config: Kubernetes/Terraform/...; sbom: CycloneDX/SPDX
 
+    compose_mode: str = "raw"  # веб не раскрывает переменные окружения сервера
+    compose_files: list[str] = field(default_factory=list)
+    compose_env: list[str] = field(default_factory=list)
+    compose_profiles: list[str] = field(default_factory=list)
+    compose_checked: list[str] = field(default_factory=list)
+    compose_errors: list[str] = field(default_factory=list)
+
     @property
     def label(self) -> str:
+        if self.compose_files:
+            return " + ".join([self.value, *self.compose_files])
         if self.kind == "host":
             return "Docker-хост (текущая машина)"
         if self.kind == "container":
@@ -204,6 +213,8 @@ def classify_file(path: Path) -> tuple[str, str | None] | None:
     if not text:
         return None
     if data is not None:
+        if isinstance(data.get("services"), dict):
+            return "config", "docker-compose"
         if data.get("bomFormat") == "CycloneDX":
             return "sbom", "CycloneDX"
         if "spdxVersion" in data or "SPDXVersion" in data:
@@ -213,6 +224,8 @@ def classify_file(path: Path) -> tuple[str, str | None] | None:
         if "apiVersion" in data and "kind" in data:
             return "config", "Kubernetes"
         return None
+    if low.endswith((".yaml", ".yml")) and re.search(r"""(?m)^['"]?services['"]?\s*:""", text.lstrip("\ufeff")):
+        return "config", "docker-compose"
     if re.search(r"(?m)^SPDXVersion:", text):
         return "sbom", "SPDX"
     if re.search(r"(?m)^AWSTemplateFormatVersion:", text) or re.search(r"(?m)^\s+Type:\s*['\"]?AWS::", text):
@@ -356,6 +369,17 @@ def resolve_target(tokens: list[str]) -> Target:
         raise TargetError("не указана цель. Пример: cast scan alpine:3.19")
 
     first = tokens[0]
+
+    if first == "compose" or (len(tokens) > 1 and Path(first).expanduser().is_file()
+                              and classify_file(Path(first).expanduser()) == ("config", "docker-compose")):
+        files = tokens[1:] if first == "compose" else tokens
+        if not files:
+            raise TargetError("Укажите один или несколько файлов Compose")
+        for value in files:
+            if not Path(value).expanduser().is_file():
+                raise TargetError(f"Файл Compose не найден: {value}")
+        return Target("config", files[0], subtype="docker-compose", compose_files=files[1:],
+                      notes=[_COMPOSE_NOTE])
 
     if first in ("host", "cluster"):
         if len(tokens) > 1:

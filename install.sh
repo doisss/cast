@@ -211,6 +211,31 @@ download() {
     curl -fSL "$meter" --connect-timeout 20 --retry 2 -o "$2" "$1"
 }
 
+# config работает без демона. Для старых Debian ставим CLI только в окружение cast.
+install_compose() {
+    local tool="$CAST_HOME/venv/bin/docker-compose" arch sha
+    if "$tool" config --help 2>/dev/null | grep -q -- --no-env-resolution ||
+       docker-compose config --help 2>/dev/null | grep -q -- --no-env-resolution ||
+       docker compose config --help 2>/dev/null | grep -q -- --no-env-resolution; then
+        ok "Docker Compose поддерживает разбор проекта"
+        return
+    fi
+    case "$(uname -m)" in
+        x86_64) arch=x86_64; sha=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;;
+        arm64|aarch64) arch=aarch64; sha=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;;
+        *) warn "Установите Docker Compose отдельно для этой архитектуры"; return ;;
+    esac
+    if [ "$DRY" -eq 1 ]; then
+        printf '    [dry-run] Docker Compose v5.8.1 в окружении cast\n'
+        return
+    fi
+    step "Docker Compose для cast"
+    download "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-$arch" "$TMP/compose" ||
+        die "Не удалось загрузить Docker Compose. Повторите установку или используйте --skip-docker и scan --raw-compose"
+    printf '%s  %s\n' "$sha" "$TMP/compose" | sha256sum -c --quiet - || die "Неверная SHA-256 Docker Compose"
+    priv install -m 755 "$TMP/compose" "$tool"
+}
+
 # ------------------------------------------------------------ Trivy
 install_trivy() {
     if command -v trivy >/dev/null 2>&1; then
@@ -351,6 +376,7 @@ install_cast() {
 }
 step "cast"
 install_cast
+if [ "$WANT_DOCKER" -eq 1 ]; then install_compose; fi
 
 # ------------------------------------------------------------ итог
 step "Проверка результата"
@@ -390,7 +416,7 @@ if command -v docker >/dev/null 2>&1; then
 fi
 
 if [ -f "$CAST_HOME/demo/demo.sh" ]; then
-    printf 'Запуск демо от обычного пользователя: bash %s/demo/demo.sh\n' "$CAST_HOME"
+    printf 'Запуск демо от обычного пользователя: cast demo\n'
     printf 'Демо само запросит sudo. Вступать в группу docker не требуется.\n'
 fi
 if [ -f /etc/profile.d/cast.sh ]; then

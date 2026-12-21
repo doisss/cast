@@ -25,14 +25,14 @@ def test_compose_real_trivy(tmp_path, monkeypatch):
     path = tmp_path / "docker-compose.yaml"
     path.write_text("""services:
   web:
-    image: nginx
+    image: nginx:1.25
     privileged: true
     network_mode: host
     pid: host
     cap_add: [SYS_ADMIN]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
   worker:
-    image: alpine
+    image: alpine:3.19
     privileged: true
     volumes:
       - type: bind
@@ -45,7 +45,7 @@ def test_compose_real_trivy(tmp_path, monkeypatch):
     assert sorted((x.check_id, x.message) for x in findings) == sorted(
         [(f"CAST-CMP-{i:03d}", "Сервис web") for i in range(1, 6)] +
         [(f"CAST-CMP-{i:03d}", "Сервис worker") for i in (1, 2)])
-    path.write_text("services:\n  web:\n    image: nginx\n    privileged: false\n")
+    path.write_text("services:\n  web:\n    image: nginx:1.25\n    privileged: false\n")
     assert scanner.scan_target(target) == []
     path.write_text("services: []\n")
     with pytest.raises(ScannerError, match="services"):

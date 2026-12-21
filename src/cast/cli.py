@@ -6,7 +6,7 @@ CLI — тонкий слой поверх pipeline.run_scan().
 та же самая run_scan() завтра может быть вызвана из дашборда без единой
 правки в этом файле.
 
-Две команды: scan (проверить цель) и engines (показать движки).
+Команды scan, demo, engines и web.
 """
 
 from __future__ import annotations
@@ -35,19 +35,21 @@ from cast.targets import KIND_TITLES, RESERVED_WORDS, Target, TargetError, resol
 HELP = """\
 CAST — Container Automated Security Testing
 
-Оболочка над готовыми сканерами (Trivy, Docker Bench for Security). Сама ничего
-не ищет: подбирает движок под цель, приводит результаты к единому виду, убирает
+Оболочка над Trivy и Docker Bench for Security. Выбирает движок под цель,
+применяет правила Compose, приводит результаты к единому виду, убирает
 дубли и расставляет приоритеты. Команда `sarbar` — псевдоним `cast`.
 
 ИСПОЛЬЗОВАНИЕ
   cast scan ЦЕЛЬ [-e ДВИЖОК] [-f ФОРМАТ] [-o ФАЙЛ] [--requirements ПУТЬ]
                  [--top N]
   cast engines
+  cast demo [basic|medium|all] [--pause] [--top N] [--skip-cluster] [--skip-repo]
   cast web [--local] [--port N] [--no-browser] [--reset-password] [--no-sudo]
   cast -h | -v
 
 КОМАНДЫ
   scan      проверить цель и показать отчёт
+  demo      запустить демонстрацию (справка: cast demo --help)
   engines   показать движки: установлены ли, версия, что умеют проверять
   web       открыть веб-интерфейс в браузере. Доступен с этой машины и с
             других машин сети (адреса печатаются при запуске); --local —
@@ -83,6 +85,11 @@ CAST — Container Automated Security Testing
     cast scan container ИМЯ|ID      контейнер по имени
     cast scan dockerfile ПУТЬ       Dockerfile с нестандартным именем
     cast scan fs ПУТЬ               папка (даже если в ней есть etc/os-release)
+    cast scan compose ФАЙЛ [ФАЙЛ...]  итоговые настройки и образы Compose
+      --env-file ФАЙЛ     переменные проекта (можно повторять)
+      --profile ИМЯ       выбрать профиль (по умолчанию все)
+      --skip-images       не скачивать и не проверять образы
+      --raw-compose       только явные настройки одного файла без Docker Compose
     cast scan config ПУТЬ           файл или папка конфигурации
     cast scan rootfs ПУТЬ           корневая ФС
     cast scan archive ФАЙЛ          архив образа
@@ -114,7 +121,7 @@ CAST — Container Automated Security Testing
                              (в том числе Dockerfile внутри)
   Dockerfile   trivy         ошибки конфигурации
   конфигурация trivy         ошибки конфигурации (trivy config). Для
-                             Docker Compose применяются правила Rego проекта cast
+                             Docker Compose применяются правила Rego и проверяются образы
   архив образа trivy         уязвимости в пакетах, секреты (trivy image --input)
   корневая ФС  trivy         уязвимости в пакетах, секреты (trivy rootfs)
   репозиторий  trivy         уязвимые зависимости, секреты (trivy repository)
@@ -192,8 +199,8 @@ def _russian_error(message: str) -> str:
     m = re.match(r"argument КОМАНДА: invalid choice: '?([^' ]*)'? \(choose from (.*)\)", message)
     if m:
         wrong = m.group(1)
-        text = f"нет команды «{wrong}». Команды: scan, engines, web"
-        if wrong in RESERVED_WORDS or wrong not in ("scan", "engines", "web"):
+        text = f"нет команды «{wrong}». Команды: scan, demo, engines, web"
+        if wrong in RESERVED_WORDS or wrong not in ("scan", "demo", "engines", "web"):
             text += f". Может быть, вы имели в виду: cast scan {wrong}"
         return text
     m = re.match(r"argument ([^:]+): invalid int value: '?([^']*)'?", message)
@@ -237,6 +244,10 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument("-e", "--engine", metavar="ДВИЖОК")
     scan_parser.add_argument("-f", "--format", metavar="ФОРМАТ", default="console")
     scan_parser.add_argument("-o", "--output", type=Path, metavar="ФАЙЛ")
+    scan_parser.add_argument("--env-file", action="append", default=[])
+    scan_parser.add_argument("--profile", action="append", default=[])
+    scan_parser.add_argument("--skip-images", action="store_true")
+    scan_parser.add_argument("--raw-compose", action="store_true")
     scan_parser.add_argument("--requirements", type=Path, default=None, metavar="ПУТЬ")
     scan_parser.add_argument("--top", type=int, default=0, metavar="N")
 
@@ -377,6 +388,17 @@ def cmd_scan(args, console: Console) -> int:
     try:
         formats = _parse_formats(args.format)
         target = resolve_target(args.target)
+        if target.subtype == "docker-compose":
+            if args.raw_compose:
+                if target.compose_files or args.env_file or args.profile:
+                    raise TargetError("--raw-compose принимает один файл без --env-file и --profile")
+            else:
+                target.compose_mode = "config" if args.skip_images else "full"
+                target.compose_env = args.env_file
+                target.compose_profiles = args.profile
+                target.notes = []
+        elif args.env_file or args.profile or args.skip_images or args.raw_compose:
+            raise TargetError("Параметры Compose требуют файл Docker Compose")
     except (ValueError, TargetError) as exc:
         console.print(f"[red]Ошибка:[/red] {exc}")
         return 2
@@ -416,12 +438,41 @@ def cmd_scan(args, console: Console) -> int:
             console_report.render(host_result, console=console, top=args.top)
             state.mark_host_checked()
 
-    if result.image_scan_failed:
+    if result.image_scan_failed or target.compose_errors:
         return 2
     return 1 if result.counts_by_severity["critical"] > 0 else 0
 
 
+def cmd_demo(args: list[str]) -> int:
+    import subprocess
+    prefix = Path(sys.prefix)
+    base = Path(__file__).resolve().parents[2]
+    choices = [prefix / "share/cast/demo/demo.sh"]
+    if prefix.name == "venv" and prefix.parent.name == "cast":
+        choices.insert(0, prefix.parent / "demo/demo.sh")
+    if (base / "pyproject.toml").is_file() and (base / "src/cast/cli.py").resolve() == Path(__file__).resolve():
+        choices.insert(0, base / "demo/demo.sh")
+    for script in choices:
+        if script.is_file():
+            try:
+                env = os.environ.copy()
+                executable = prefix / "bin/cast"
+                if executable.is_file():
+                    env["CAST"] = str(executable)
+                return subprocess.run(["bash", str(script), *args], env=env).returncode
+            except KeyboardInterrupt:
+                return 130
+            except OSError as exc:
+                print(f"Не удалось запустить демо: {exc}", file=sys.stderr)
+                return 2
+    print("Демо не найдено. Повторите установку cast.", file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["demo"]:
+        return cmd_demo(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     console = Console()

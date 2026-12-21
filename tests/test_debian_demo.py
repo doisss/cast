@@ -19,7 +19,7 @@ def installer(tmp_path, *args, python="ready", docker=False, fail_apt=False):
     tools = tmp_path / "bin"
     tools.mkdir()
     for name in ("uname", "mktemp", "rm", "mkdir", "cp", "ln", "tar", "gzip", "perl",
-                 "dirname", "readlink", "cat", "touch"):
+                 "dirname", "readlink", "cat", "touch", "grep"):
         (tools / name).symlink_to(shutil.which(name))
     stub(tools / "id", "echo 0")
     stub(tools / "mkfs.ext4", "exit 1")
@@ -37,7 +37,7 @@ for pkg in "$@"; do
     esac
 done
 """)
-    stub(tmp_path / "docker", "echo Docker")
+    stub(tmp_path / "docker", 'if [ "$1" = compose ]; then echo --no-env-resolution; else echo Docker; fi')
     stub(tmp_path / "curl", "exit 99")
     stub(tmp_path / "python", """
 case "$1" in

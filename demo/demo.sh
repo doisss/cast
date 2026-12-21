@@ -4,11 +4,11 @@
 # после установки). Скрипт сам готовит цели, печатает каждую команду cast,
 # её вывод, код выхода и время, а в конце — сводную таблицу.
 #
-#   bash demo/demo.sh                все команды
-#   bash demo/demo.sh basic          только обычные (образ, контейнер, Dockerfile,
+#   cast demo                все команды
+#   cast demo basic          только обычные (образ, контейнер, Dockerfile,
 #                                    папка, хост, движки)
-#   bash demo/demo.sh medium         только новые виды целей
-#   bash demo/demo.sh all --pause    пауза перед каждой командой (Enter — дальше)
+#   cast demo medium         только новые виды целей
+#   cast demo all --pause    пауза перед каждой командой (Enter — дальше)
 #
 # Опции:
 #   --pause            ждать Enter перед каждой командой
@@ -189,7 +189,7 @@ if [ "$MODE" != basic ]; then
     add "Манифест Kubernetes, Trivy: config" user "scan${US}deploy.yaml"
     add "Terraform, Trivy: config" user "scan${US}main.tf"
     add "Helm-чарт по файлу Chart.yaml, Trivy: config" user "scan${US}helm-chart/Chart.yaml"
-    add "Docker Compose: проверка настроек по правилам Rego проекта cast" user "scan${US}docker-compose.yml"
+    add "Docker Compose: правила Rego проекта cast и пакеты образов" user "scan${US}docker-compose.yml"
     add "Корневая ФС (распакованная ОС), Trivy: rootfs" user "scan${US}./rootfs"
     [ "$SKIP_REPO" -eq 1 ] || add "Git-репозиторий по ссылке, Trivy: repository" user "scan${US}https://github.com/aquasecurity/trivy-ci-test"
     add "SBOM (список пакетов CycloneDX), Trivy: sbom" user "scan${US}sbom.cdx.json"

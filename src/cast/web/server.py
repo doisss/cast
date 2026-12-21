@@ -147,6 +147,9 @@ class JobStore:
         except (TargetError, ValueError) as exc:
             job.state, job.error = "error", str(exc)
             return
+        if target.compose_files:
+            job.state, job.error = "error", "Для объединения файлов используйте cast scan compose в терминале."
+            return
         job.target = target
         job.log.extend(f"ⓘ {note}" for note in target.notes)
         context = ScanContext.empty()

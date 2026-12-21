@@ -28,3 +28,10 @@ where = ["src"]
 # Шаблон HTML-отчёта должен попадать в установленный пакет (иначе --format html падает).
 [tool.setuptools.package-data]
 cast = ["report/templates/*.jinja", "web/templates/*.jinja", "web/static/*.svg", "policies/compose/*.rego"]
+
+[tool.setuptools.data-files]
+"share/cast/demo" = ["demo/*.sh"]
+"share/cast/demo/files" = ["demo/files/Dockerfile", "demo/files/*.tf", "demo/files/*.yml", "demo/files/*.yaml", "demo/files/*.json"]
+"share/cast/demo/files/myapp" = ["demo/files/myapp/requirements.txt"]
+"share/cast/demo/files/helm-chart" = ["demo/files/helm-chart/Chart.yaml"]
+"share/cast/demo/files/helm-chart/templates" = ["demo/files/helm-chart/templates/*.yaml"]

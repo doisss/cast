@@ -58,6 +58,8 @@ def section_title(result: ScanResult, tool: str, scope: str) -> str:
         return f"Уязвимости образа контейнера {target.container_name}, образ {target.image_name}"
     if kind == "archive":
         return f"Уязвимости образа из архива {target.value}"
+    if kind == "config" and target.subtype == "docker-compose" and target.compose_mode != "raw":
+        return f"Проверка Docker Compose · {target.label}"
     if kind == "config":
         what = f" {target.subtype}" if target.subtype else ""
         return f"Ошибки конфигурации{what} {target.value}"
@@ -79,6 +81,8 @@ def empty_note(result: ScanResult) -> str:
     """Что сказать вместо «Проблем не найдено», если пустой результат ничего не значит."""
     target = result.target
     if target and target.kind == "config" and target.subtype == "docker-compose":
+        if target.compose_errors:
+            return "В конфигурации нарушений по правилам cast нет. Часть образов не проверена."
         return "Нарушений по правилам cast для Docker Compose не обнаружено."
     return ""
 

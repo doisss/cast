@@ -19,7 +19,7 @@ _TEMPLATES_DIR = Path(__file__).parent / "templates"
 def render_html(result: ScanResult) -> str:
     env = Environment(
         loader=FileSystemLoader(_TEMPLATES_DIR),
-        autoescape=select_autoescape(["html"]),
+        autoescape=select_autoescape(["html", "html.jinja"]),
     )
     template = env.get_template("report.html.jinja")
     return template.render(

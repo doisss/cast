@@ -458,7 +458,8 @@ def _print_section(console: Console, result: ScanResult, section: Section, top: 
         _print_status_table(console, section.findings, top)
     else:
         console.print(_severity_line(section.findings, section))
-        if section.findings and result.kind in ("config", "dockerfile"):
+        if (section.findings and result.kind in ("config", "dockerfile")
+                and all(f.pkg_type == "config" for f in section.findings)):
             _print_config_groups(console, section.findings, top)
         elif section.findings:
             if result.kind != "cluster" and any(f.pkg_type == "config" for f in section.findings):
@@ -506,6 +507,11 @@ def render(result: ScanResult, console: Console | None = None, top: int = 0) -> 
             )
         )
 
+    if result.target:
+        for message in result.target.compose_checked:
+            console.print(Text(message))
+        for message in result.target.compose_errors:
+            console.print(Text("Проверка неполная. " + message, style="yellow"))
     for section in build_sections(result):
         _print_section(console, result, section, top)
 

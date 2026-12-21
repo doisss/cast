@@ -45,6 +45,10 @@
   {% endfor %}
 </div>
 
+{% if result.target %}
+{% for msg in result.target.compose_checked %}<p>{{ msg }}</p>{% endfor %}
+{% for msg in result.target.compose_errors %}<div class="banner">Проверка неполная. {{ msg }}</div>{% endfor %}
+{% endif %}
 {% if result.image_scan_failed %}
 <div class="banner">Проверка НЕ выполнена: главный движок для этой цели не отработал. Это не значит, что всё в порядке.</div>
 {% endif %}

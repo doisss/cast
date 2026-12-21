@@ -22,6 +22,10 @@ def to_dict(result: ScanResult) -> dict:
              "container": target.container_name, "image": target.image_name}
             if target else None
         ),
+        **({"compose": {"mode": target.compose_mode, "files": [target.value, *target.compose_files],
+                        "checked": target.compose_checked, "errors": target.compose_errors,
+                        "complete": not target.compose_errors and not result.primary_failed}}
+           if target and target.subtype == "docker-compose" else {}),
         "summary": result.counts_by_severity,
         "status_summary": result.counts_by_status,
         "image_scan_failed": result.image_scan_failed,
