@@ -41,7 +41,6 @@ if [ -x "$BIN/kind" ] && "${KIND[@]}" get clusters 2>/dev/null | grep -qx "$CLUS
 else
     echo "кластера $CLUSTER нет"
 fi
-"${DOCKER[@]}" rm -f cast-demo-web >/dev/null 2>&1 || true   # если demo.sh прервали
 
 if [ "$ALL" -eq 1 ]; then
     rm -rf "$BIN" && echo "удалено: $BIN"

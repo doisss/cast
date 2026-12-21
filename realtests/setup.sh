@@ -103,15 +103,15 @@ else DOCKER=("${SUDO[@]}" docker); ok "Docker доступен через sudo (
 
 step "Образы для проверок"
 for image in alpine:3.19 nginx:alpine; do
-    "${DOCKER[@]}" pull -q "$image" >/dev/null || die "не удалось скачать $image (нет интернета?)"
+    "${DOCKER[@]}" pull "$image" || die "не удалось скачать $image (нет интернета?)"
     ok "$image"
 done
 
 step "База уязвимостей Trivy"
 TRIVY="$(command -v trivy || true)"
 if [ -n "$TRIVY" ]; then
-    # тот же кэш, что у cast без sudo; под sudo cast держит свой кэш в /var/cache/cast/trivy
-    "$TRIVY" image --download-db-only --quiet && ok "база скачана или уже свежая"
+    # используем тот же пользовательский кэш, что и обычный Trivy
+    "$TRIVY" image --download-db-only && ok "база скачана или уже свежая"
 else
     warn "trivy не найден в PATH, базу пропускаю (cast скачает её при первой проверке)"
 fi

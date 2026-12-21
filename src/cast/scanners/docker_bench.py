@@ -121,7 +121,13 @@ CONTAINER_GROUPS = "check_4_1,container_runtime"
 
 
 def read_version(script: Path) -> str | None:
-    """Версия скрипта из строки version='1.6.0' в его начале."""
+    """Для установки cast известен тег. В самом v1.6.1 осталось version='1.6.0'."""
+    try:
+        tag = (script.parent / ".cast-ref").read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"v?\d+\.\d+\.\d+", tag):
+            return tag.removeprefix("v")
+    except (OSError, UnicodeError):
+        pass
     try:
         for line in script.read_text(encoding="utf-8", errors="replace").splitlines()[:40]:
             match = re.match(r"^version='([^']+)'", line)
@@ -234,7 +240,10 @@ class DockerBenchScanner(Scanner):
         findings = self._parse(self._run(script, args))
         for f in findings:
             advice = self.remediation.get(f.check_id)
-            if advice and f.status != "PASS":
+            missing = f.status == "INFO" and any(
+                d in ("File not found", "Directory not found") for d in f.details
+            )
+            if advice and f.status != "PASS" and not missing:
                 f.remediation, f.remediation_impact = advice[0], advice[1] or None
             if target.kind == "container":
                 f.details = [_strip_container(x, target.container_name) for x in f.details]

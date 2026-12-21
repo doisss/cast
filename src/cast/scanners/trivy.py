@@ -54,9 +54,7 @@ def _explain_failure(returncode: int, stderr: str) -> str:
             )
         return (
             "на диске закончилось место. Trivy хранит базу уязвимостей в "
-            "/var/cache/cast/trivy или ~/.cache/trivy (нужно около 1 ГБ свободно). Проверьте df -h, "
-            "освободите место (sudo docker system prune, sudo trivy clean --all) "
-            "и повторите"
+            f"{_db_dir()}. Проверьте df -h, освободите место и повторите"
         )
     if "cache may be in use by another process" in low:
         return (
@@ -73,6 +71,10 @@ def _explain_failure(returncode: int, stderr: str) -> str:
         return "образ не найден ни локально, ни в реестре — проверьте имя и тег"
     if "kubeconfig" in low or "k8s cluster" in low or "kubernetes cluster" in low:
         tail = " ".join(text.split())[-300:]
+        if "localhost:8080" in low and "connection refused" in low:
+            return ("Kubernetes не отвечает на localhost:8080. Проверьте адрес API в текущем "
+                    "контексте KUBECONFIG или ~/.kube/config и доступ к кластеру "
+                    "(kubectl cluster-info). Для демо без кластера есть --skip-cluster.")
         return ("нет доступа к кластеру Kubernetes (нет kubeconfig или кластер не отвечает; "
                 f"проверьте kubectl cluster-info). Trivy сообщил: {tail}")
     tail = " ".join(text.split())[-300:]
@@ -107,8 +109,6 @@ def _vuln_location(vuln: dict, resource: str | None, target_name: str | None) ->
         return target_name
     return f"{resource}: {path}" if resource else path
 
-
-SHARED_CACHE = Path("/var/cache/cast/trivy")
 
 _LOG_ATTR_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
@@ -165,7 +165,7 @@ def _download(cmd: list[str], on_progress, timeout: int = 1800) -> tuple[int, st
     try:
         proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=slave,
-            close_fds=True, preexec_fn=_shared_umask if cache_dir() else None,
+            close_fds=True,
         )
     finally:
         os.close(slave)
@@ -223,7 +223,6 @@ def _exec(cmd: list[str], on_line=None) -> tuple[int, str, str]:
     Ограничение по времени больше, чем у самого Trivy (у него по умолчанию 5 минут)."""
     proc = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        preexec_fn=_shared_umask if cache_dir() else None,
     )
     out_parts: list[str] = []
     err_parts: list[str] = []
@@ -252,14 +251,9 @@ def _exec(cmd: list[str], on_line=None) -> tuple[int, str, str]:
 
 
 def cache_dir() -> Path | None:
-    """Общий кэш Trivy для всех пользователей (создаёт install.sh).
-    CAST_CACHE_DIR переопределяет. Нет общего кэша — None, и Trivy берёт свой ~/.cache/trivy."""
-    env = os.environ.get("CAST_CACHE_DIR")
-    if env:
-        return Path(env)
-    if SHARED_CACHE.is_dir() and os.access(SHARED_CACHE, os.W_OK | os.X_OK):
-        return SHARED_CACHE
-    return None
+    """Без явного переопределения путь выбирает сам Trivy."""
+    env = os.environ.get("CAST_CACHE_DIR") or os.environ.get("TRIVY_CACHE_DIR")
+    return Path(env) if env else None
 
 
 def _db_dir() -> Path:
@@ -281,12 +275,9 @@ def _db_needs_update() -> bool:
 
 
 def _with_cache(cmd: list[str]) -> list[str]:
-    cd = cache_dir()
+    # TRIVY_CACHE_DIR наследуется процессом Trivy напрямую.
+    cd = os.environ.get("CAST_CACHE_DIR")
     return [cmd[0], "--cache-dir", str(cd), *cmd[1:]] if cd else cmd
-
-
-def _shared_umask() -> None:
-    os.umask(0o002)  # файлы кэша доступны группе docker, иначе второй пользователь не сможет обновить базу
 
 
 class TrivyScanner(Scanner):
@@ -397,7 +388,7 @@ class TrivyScanner(Scanner):
     def _ensure_db(self, binary: str) -> None:
         if not _db_needs_update():
             return
-        self.ui.say("скачиваю базу уязвимостей (один раз, ~130 МБ; потом обновляется раз в сутки)")
+        self.ui.say("скачиваю базу уязвимостей через Trivy")
         cmd = _with_cache([binary, "image", "--download-db-only"])
         try:
             returncode, tail = _download(cmd, self.ui.progress)
@@ -406,7 +397,7 @@ class TrivyScanner(Scanner):
         if returncode != 0 and not (_db_dir() / "trivy.db").exists():
             raise ScannerError(
                 f"не удалось скачать базу уязвимостей ({tail or f'trivy завершился с кодом {returncode}'}). "
-                "Проверьте интернет и свободное место (нужно около 1 ГБ): df -h"
+                "Проверьте интернет и свободное место: df -h"
             )
         # если база уже есть, но обновить не вышло (нет сети) — проверяем по имеющейся
 

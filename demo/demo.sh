@@ -14,22 +14,22 @@
 #   --pause            ждать Enter перед каждой командой
 #   --top N            передать cast --top N (по умолчанию таблицы целиком;
 #                      у кластера всегда --top 20: там тысячи строк)
-#   --skip-cluster     не сканировать кластер Kubernetes
+#   --skip-cluster     пропустить Kubernetes
 #   --skip-repo        не сканировать git-репозиторий (нужен интернет)
 #   -h, --help         эта справка
 #
-# Переменные: CAST — какую команду запускать (по умолчанию cast из PATH),
+# Переменные: CAST — какую команду запускать (после установки используется соседний venv),
 #             DEMO_LOG — куда писать журнал (по умолчанию ./cast-demo-ДАТА.log),
 #             DEMO_RESULTS — файл, куда записать итог строками «команда|код|секунды»
 #             (его читает realtests/run.sh).
 #
 # Что нужно: установленный cast (install.sh ставит и Trivy, и Docker Bench),
 # Docker, sudo (Docker Bench проверяет хост от root), интернет (образы, база
-# Trivy, репозиторий). Для кластера — kubeconfig с доступом к кластеру.
+# Trivy, репозиторий). Без kubeconfig создаётся временный кластер kind.
 # Сканирование корня «/» не показывается: оно идёт до 30 минут.
 #
 # Скрипт создаёт только своё: временную папку с целями и контейнер
-# cast-demo-web (nginx:alpine). При выходе удаляет и то и другое.
+# cast-demo-web (nginx:alpine) и при необходимости кластер kind. При выходе удаляет их.
 
 set -uo pipefail
 
@@ -65,24 +65,35 @@ s/^.*\r\e\[2K//; s/\e\[\?25[lh]//g;
 if (/^\r?\e\[1A\e\[2K\s*$/) { undef $prev; next }
 print $prev if defined $prev; $prev = $_;
 END { print $prev if defined $prev }'
+# Docker определяет терминал по stdout. Сохраняем его до перенаправления в журнал.
+exec 3>&1
 exec > >(tee >(perl -ne "$LOG_FILTER" >>"$LOG")) 2>&1
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf '%sОшибка:%s %s\n' "$R" "$Z" "$*"; exit 2; }
 
 CAST_CMD="${CAST:-cast}"
+if [ -z "${CAST:-}" ] && [ -x "$HERE/../venv/bin/cast" ]; then
+    CAST_CMD="$HERE/../venv/bin/cast"
+fi
 CAST_BIN="$(command -v "$CAST_CMD" || true)"
 [ -n "$CAST_BIN" ] || die "не найдена команда $CAST_CMD. Установите cast (install.sh) или укажите CAST=/путь/к/cast"
 
 SUDO=()
 [ "$(id -u)" -eq 0 ] || SUDO=(sudo)
 # Docker: без sudo, если пользователь в группе docker; иначе через sudo
+command -v docker >/dev/null || die "Docker не установлен. Повторите установку cast без --skip-docker."
 if docker info >/dev/null 2>&1; then DOCKER=(docker); else DOCKER=("${SUDO[@]}" docker); fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/cast-demo.XXXXXX")"
-CONTAINER=""
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/cast-demo.XXXXXX")" || die "не удалось создать временную папку"
+CONTAINER="" ROOTFS_ID="" DEMO_KIND=""
 cleanup() {
-    if [ -n "$CONTAINER" ]; then "${DOCKER[@]}" rm -f cast-demo-web >/dev/null 2>&1 || true; fi
+    if [ -n "$DEMO_KIND" ]; then
+        run_kind delete cluster --name "$DEMO_KIND" --kubeconfig "$WORK/kubeconfig" ||
+            echo "Не удалось удалить временный кластер $DEMO_KIND" >&2
+    fi
+    if [ -n "$CONTAINER" ]; then "${DOCKER[@]}" rm -f "$CONTAINER" >/dev/null 2>&1 || true; fi
+    if [ -n "$ROOTFS_ID" ]; then "${DOCKER[@]}" rm -f "$ROOTFS_ID" >/dev/null 2>&1 || true; fi
     # rootfs распакован с правами текущего пользователя, удаляется без sudo
     rm -rf "$WORK" 2>/dev/null || "${SUDO[@]}" rm -rf "$WORK" 2>/dev/null || true
 }
@@ -95,42 +106,68 @@ prep() {   # показать и выполнить подготовительн
     "$@" >/dev/null 2>"$WORK/prep.err" || { cat "$WORK/prep.err"; return 1; }
 }
 
+pull_image() {
+    local image="$1"
+    printf '%s  $ %s pull %s%s\n' "$D" "${DOCKER[*]}" "$image" "$Z"
+    if [ -t 3 ]; then
+        "${DOCKER[@]}" pull "$image" >&3 || return 1
+        say "  $image загружен или уже есть в кэше"
+    else
+        "${DOCKER[@]}" pull "$image"
+    fi
+}
+
+has_kubeconfig() {
+    local path
+    local -a paths
+    IFS=: read -r -a paths <<<"${KUBECONFIG:-$HOME/.kube/config}"
+    for path in "${paths[@]}"; do
+        if [ -f "$path" ] && [ -r "$path" ] && [ -s "$path" ]; then return 0; fi
+    done
+    return 1
+}
+
 say "${B}cast — показ возможностей${Z}"
 say "${D}$(date '+%d.%m.%Y %H:%M') · $("$CAST_BIN" -v 2>/dev/null) · $CAST_BIN · журнал: $LOG${Z}"
 say ""
 say "${B}Подготовка целей${Z} ${D}(в $WORK)${Z}"
-cp -r "$HERE/files/." "$WORK/"
+cp -r "$HERE/files/." "$WORK/" || die "не удалось скопировать примеры"
 
-NEED_DOCKER=0
-[ "$MODE" != medium ] && NEED_DOCKER=1   # контейнер для обычных команд
-[ "$MODE" != basic ] && NEED_DOCKER=1    # архив образа, rootfs, диск ВМ делаются из alpine:3.19
-if [ "$NEED_DOCKER" -eq 1 ]; then
-    "${DOCKER[@]}" info >/dev/null 2>&1 || die "нет доступа к Docker (запущен ли он? есть ли sudo?)"
-    prep "${DOCKER[@]}" pull -q alpine:3.19 || die "не удалось скачать alpine:3.19"
-fi
+"${DOCKER[@]}" info >/dev/null || die "демон Docker недоступен. Проверьте sudo docker info и состояние службы."
+pull_image alpine:3.19 || die "не удалось скачать alpine:3.19. Проверьте соединение Docker с реестром и настройки VPN или прокси."
 if [ "$MODE" != medium ]; then
-    prep "${DOCKER[@]}" pull -q nginx:alpine || die "не удалось скачать nginx:alpine"
-    "${DOCKER[@]}" rm -f cast-demo-web >/dev/null 2>&1 || true
-    prep "${DOCKER[@]}" run -d --name cast-demo-web nginx:alpine || die "не удалось запустить контейнер"
-    CONTAINER="$("${DOCKER[@]}" ps -q --filter name='^cast-demo-web$')"
+    pull_image nginx:alpine || die "не удалось скачать nginx:alpine. Проверьте соединение Docker с реестром и настройки VPN или прокси."
+    # Не удаляем чужие контейнеры с тем же именем. Убираем только созданные нами ID.
+    say "  $ ${DOCKER[*]} run -d --name cast-demo-web nginx:alpine"
+    container_id="$("${DOCKER[@]}" run -d --name cast-demo-web nginx:alpine)" || die "не удалось запустить контейнер"
+    CONTAINER="$container_id"
     [ -n "$CONTAINER" ] || die "контейнер cast-demo-web не запустился"
-    say "${D}  контейнер cast-demo-web запущен, ID $CONTAINER${Z}"
+    say "${D}  контейнер cast-demo-web запущен, ID ${CONTAINER:0:12}${Z}"
 fi
 if [ "$MODE" != basic ]; then
     prep "${DOCKER[@]}" save -o "$WORK/alpine.tar" alpine:3.19 || die "docker save не удался"
     [ -r "$WORK/alpine.tar" ] || "${SUDO[@]}" chown "$(id -u):$(id -g)" "$WORK/alpine.tar"
-    "${DOCKER[@]}" rm -f cast-demo-rootfs >/dev/null 2>&1 || true
-    prep "${DOCKER[@]}" create --name cast-demo-rootfs alpine:3.19 || die "docker create не удался"
-    mkdir -p "$WORK/rootfs"
-    printf '%s  $ %s%s\n' "$D" "docker export cast-demo-rootfs | tar -x -C rootfs" "$Z"
-    "${DOCKER[@]}" export cast-demo-rootfs | tar -x -C "$WORK/rootfs" --no-same-owner --exclude='dev/*' 2>/dev/null
-    "${DOCKER[@]}" rm -f cast-demo-rootfs >/dev/null 2>&1 || true
+    say "  $ ${DOCKER[*]} create --name cast-demo-rootfs alpine:3.19"
+    rootfs_id="$("${DOCKER[@]}" create --name cast-demo-rootfs alpine:3.19)" || die "docker create не удался"
+    ROOTFS_ID="$rootfs_id"
+    mkdir -p "$WORK/rootfs" || die "не удалось создать rootfs"
+    printf '%s  $ %s export %s | tar -x -C rootfs%s\n' "$D" "${DOCKER[*]}" "${ROOTFS_ID:0:12}" "$Z"
+    "${DOCKER[@]}" export "$ROOTFS_ID" | tar -x -C "$WORK/rootfs" --no-same-owner --exclude='dev/*' \
+        || die "не удалось извлечь файловую систему Alpine"
+    "${DOCKER[@]}" rm -f "$ROOTFS_ID" >/dev/null && ROOTFS_ID=""
     [ -f "$WORK/rootfs/etc/os-release" ] || die "не получилось распаковать корневую ФС alpine"
     MKFS="$(command -v mkfs.ext4 || echo /sbin/mkfs.ext4)"
     if [ -x "$MKFS" ]; then
-        prep truncate -s 64M "$WORK/disk.img"
-        prep "$MKFS" -q -F -d "$WORK/rootfs" "$WORK/disk.img" || rm -f "$WORK/disk.img"
+        if ! prep truncate -s 64M "$WORK/disk.img" || ! prep "$MKFS" -q -F -d "$WORK/rootfs" "$WORK/disk.img"; then
+            die "не удалось подготовить образ диска"
+        fi
+    else
+        say "  Пропуск образа диска: нет mkfs.ext4 (пакет e2fsprogs)."
     fi
+fi
+if [ "$MODE" != basic ] && [ "$SKIP_CLUSTER" -eq 0 ] && ! has_kubeconfig; then
+    source "$HERE/cluster.sh" || die "нет файла demo/cluster.sh"
+    prepare_cluster || die "Не удалось подготовить Kubernetes. Проверьте сеть и место на диске или добавьте --skip-cluster."
 fi
 say "${G}  готово${Z}"
 
@@ -144,7 +181,7 @@ US=$'\x1f'
 
 if [ "$MODE" != medium ]; then
     add "Образ Docker по имени: уязвимые пакеты" user "scan${US}alpine:3.19"
-    add "Запущенный контейнер по ID: как он запущен (Docker Bench)" root "scan${US}$CONTAINER"
+    add "Запущенный контейнер по ID: как он запущен (Docker Bench)" root "scan${US}${CONTAINER:0:12}"
     add "Dockerfile: ошибки в инструкциях сборки" user "scan${US}Dockerfile"
     add "Папка проекта: уязвимые зависимости (requirements.txt)" user "scan${US}./myapp"
     add "Docker-хост, то есть текущая машина (Docker Bench, CIS)" root "scan${US}host"
@@ -181,7 +218,8 @@ for step in "${STEPS[@]}"; do
     say "${B}\$ $shown ${args[*]}${Z}"
     start=$(date +%s)
     # env — потому что sudo сбрасывает переменные окружения
-    "${prefix[@]}" env ${CAST_ENV[@]+"${CAST_ENV[@]}"} "$CAST_BIN" "${args[@]}"
+    # Проверка хоста уже есть отдельным шагом.
+    "${prefix[@]}" env CAST_SKIP_AUTO_HOST=1 ${CAST_ENV[@]+"${CAST_ENV[@]}"} "$CAST_BIN" "${args[@]}"
     rc=$?
     secs=$(( $(date +%s) - start ))
     case $rc in

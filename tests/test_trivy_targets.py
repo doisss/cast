@@ -361,3 +361,9 @@ def test_same_cve_in_two_files_is_two_rows_with_where_column():
     out = " ".join(buf.getvalue().split())
     assert ": 2" in out and "usr/bin/a" in out and "usr/bin/b" in out and "Где" in out
     assert "вернул записей" not in out
+
+
+def test_cluster_default_endpoint_refused():
+    msg = _explain_failure(1, 'failed getting k8s cluster: Get "http://localhost:8080/version": '
+                              'dial tcp [::1]:8080: connect: connection refused')
+    assert "localhost:8080" in msg and "KUBECONFIG" in msg and "--skip-cluster" in msg

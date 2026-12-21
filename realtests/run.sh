@@ -9,10 +9,11 @@
 #   bash realtests/run.sh medium       только средние: архив, Kubernetes,
 #                                      Terraform, Helm, compose, rootfs,
 #                                      репозиторий, SBOM, диск ВМ, кластер
+#   bash realtests/run.sh --require-all   требовать все 16 команд, включая кластер
 #   bash realtests/run.sh -h           эта справка
 #
 # Остальные параметры передаются demo.sh как есть (--top N, --skip-repo, --pause).
-# Если кластера нет (setup.sh --no-cluster или его убрали), его проверка пропускается.
+# Без kubeconfig демо создаёт временный kind, если нет --skip-cluster. Ошибки настроенного кластера видны в итоге.
 #
 # Сначала один раз: bash realtests/setup.sh
 #
@@ -25,10 +26,11 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN="${CAST_REALTESTS_BIN:-$HOME/.cache/cast-realtests/bin}"
+REQUIRE_ALL=0
 ARGS=()
 for arg in "$@"; do
     case "$arg" in
+        --require-all) REQUIRE_ALL=1 ;;
         -h|--help) sed -n '2,/^[^#]/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)         ARGS+=("$arg") ;;
     esac
@@ -36,14 +38,6 @@ done
 
 if [ -t 1 ]; then G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; B=$'\033[1m'; Z=$'\033[0m'
 else G=""; R=""; Y=""; B=""; Z=""; fi
-
-KUBECTL="$(command -v kubectl || echo "$BIN/kubectl")"
-if [[ " ${ARGS[*]-} " != *" --skip-cluster "* && " ${ARGS[*]-} " != *" basic "* ]]; then
-    if ! [ -x "$KUBECTL" ] || ! "$KUBECTL" cluster-info >/dev/null 2>&1; then
-        printf '%s!%s кластер Kubernetes недоступен — его проверку пропускаю (поднять: bash realtests/setup.sh)\n' "$Y" "$Z"
-        ARGS+=(--skip-cluster)
-    fi
-fi
 
 RESULTS="$(mktemp)"
 trap 'rm -f "$RESULTS"' EXIT
@@ -58,8 +52,12 @@ while IFS='|' read -r cmd rc secs; do
     [ "$rc" = 0 ] || [ "$rc" = 1 ] || failed+=("$cmd (код $rc)")
 done <"$RESULTS"
 
-if [ "$total" -eq 0 ]; then
-    printf '%s%s✗ realtests: demo.sh не дошёл до проверок (код %s), см. вывод выше%s\n' "$B" "$R" "$demo_rc" "$Z"
+if [ "$total" -eq 0 ] || [ "$demo_rc" -ne 0 ]; then
+    printf '%s%s✗ realtests: demo.sh не завершил показ (код %s), см. вывод выше%s\n' "$B" "$R" "$demo_rc" "$Z"
+    exit 2
+fi
+if [ "$REQUIRE_ALL" -eq 1 ] && [ "$total" -ne 16 ]; then
+    printf 'Неполный прогон: получено %s из 16 результатов. Проверьте пропущенные шаги.\n' "$total"
     exit 2
 fi
 if [ "${#failed[@]}" -eq 0 ]; then

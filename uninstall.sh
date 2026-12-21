@@ -27,9 +27,8 @@ for name in cast sarbar; do
     fi
 done
 
-if [ -f /etc/profile.d/cast.sh ]; then $SUDO rm -f /etc/profile.d/cast.sh; printf '  удалено: /etc/profile.d/cast.sh\n'; fi
-
-for d in /opt/cast /opt/docker-bench-security /var/lib/cast /var/cache/cast; do
+# Сохраняем базу и настройку пути Trivy от предыдущих установок.
+for d in /opt/cast /opt/docker-bench-security /var/lib/cast; do
     if [ -d "$d" ]; then $SUDO rm -rf "$d"; printf '  удалено: %s\n' "$d"; fi
 done
 

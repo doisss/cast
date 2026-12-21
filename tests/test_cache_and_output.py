@@ -82,7 +82,7 @@ def test_cache_dir_is_passed_to_trivy(tmp_path, monkeypatch):
 
 def test_no_shared_cache_leaves_command_alone(monkeypatch):
     monkeypatch.delenv("CAST_CACHE_DIR", raising=False)
-    monkeypatch.setattr(t, "SHARED_CACHE", t.Path("/nonexistent/x"))
+    monkeypatch.delenv("TRIVY_CACHE_DIR", raising=False)
     assert t._with_cache(["trivy", "image", "x"]) == ["trivy", "image", "x"]
 
 
@@ -151,3 +151,14 @@ def test_unknown_severity_is_counted_in_heading():
          Finding(source_tool="trivy", check_id="CVE-2", title="t", severity=Severity.HIGH)]
     text = _severity_line(f, Section(tool="trivy", title="Уязвимости образа x", kind="severity", findings=f)).plain
     assert ": 2" in text and "HIGH: 1" in text and "UNKNOWN: 1" in text
+
+
+def test_trivy_native_cache(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAST_CACHE_DIR", raising=False)
+    monkeypatch.delenv("TRIVY_CACHE_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert t._db_dir() == tmp_path / "trivy/db"
+    monkeypatch.setenv("TRIVY_CACHE_DIR", str(tmp_path / "native"))
+    assert t._db_dir() == tmp_path / "native/db"
+    monkeypatch.setenv("CAST_CACHE_DIR", str(tmp_path / "custom"))
+    assert t._db_dir() == tmp_path / "custom/db"

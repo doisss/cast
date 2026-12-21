@@ -12,6 +12,7 @@ CLI — тонкий слой поверх pipeline.run_scan().
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import time
@@ -164,8 +165,8 @@ CAST — Container Automated Security Testing
   или добавьте себя в группу docker.
 
 ФАЙЛЫ И ПЕРЕМЕННЫЕ
-  /var/cache/cast/trivy        общая база уязвимостей Trivy (CAST_CACHE_DIR
-                               указывает другую папку)
+  ~/.cache/trivy               штатный кэш Trivy (TRIVY_CACHE_DIR для обеих
+                               команд, CAST_CACHE_DIR только для cast)
   /opt/docker-bench-security   Docker Bench (CAST_DOCKER_BENCH_DIR — другая
                                папка)
   CAST_STATE_DIR               где хранить отметку о первом запуске
@@ -402,14 +403,18 @@ def cmd_scan(args, console: Console) -> int:
     if target.kind == "host":
         if not result.image_scan_failed:
             state.mark_host_checked()
-    elif not state.host_check_done() and engines is None:
-        # самый первый запуск: один раз заодно показываем проверку хоста
-        console.print("[bold]Это первый запуск cast, поэтому заодно проверены настройки "
-                      "Docker-хоста. Дальше они проверяются командой: cast scan host[/bold]\n")
+    elif (engines is None and not result.primary_failed
+          and os.environ.get("CAST_SKIP_AUTO_HOST") != "1" and not state.host_check_done()):
+        console.print("[bold]Это первый запуск cast. Дополнительно проверяю Docker-хост.[/bold]")
         host_result = _scan_once(Target("host", "host"), None, ScanContext.empty(), console)
-        console_report.render(host_result, console=console, top=args.top)
-        if not host_result.image_scan_failed:
-            state.mark_host_checked()  # при неудаче метку не ставим: повторим в следующий раз
+        if host_result.primary_failed:
+            reason = "; ".join(detail for _, detail in host_result.skipped_scanners)
+            console.print(Text(f"Дополнительная проверка хоста не выполнена. {reason}\n"
+                               "Повторить отдельно: sudo cast scan host. "
+                               "Код выхода относится к основной цели.", style="yellow"))
+        else:
+            console_report.render(host_result, console=console, top=args.top)
+            state.mark_host_checked()
 
     if result.image_scan_failed:
         return 2

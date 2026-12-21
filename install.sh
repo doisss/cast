@@ -20,9 +20,8 @@
 #                                 (обновляется обычным `apt upgrade`)
 #   /opt/docker-bench-security/   Docker Bench for Security, зафиксированная версия
 #
-# Чего скрипт НЕ делает: не ставит Docker (только проверяет и подсказывает), не
-# добавляет вас в группу docker (она равна root-доступу — решать вам), не трогает
-# ядро и не загружает драйверов.
+# При необходимости ставит Python, venv и Docker через apt.
+# Не добавляет пользователя в группу docker и не меняет правила sudo.
 #
 # Опции: см. `bash install.sh --help`.
 #
@@ -37,7 +36,7 @@ CAST_HOME="/opt/cast"
 BENCH_HOME="/opt/docker-bench-security"
 BIN_DIR="/usr/local/bin"
 
-LOCAL=0 DRY=0 FORCE=0 WANT_TRIVY=1 WANT_BENCH=1 WANT_DOCKER=0 LIST_VERSIONS=0
+LOCAL=0 DRY=0 FORCE=0 WANT_TRIVY=1 WANT_BENCH=1 WANT_DOCKER=1 WANT_PYTHON=1 LIST_VERSIONS=0
 
 # ------------------------------------------------------------------ вывод
 if [ -t 1 ]; then B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; Z=$'\033[0m'; else B=""; G=""; Y=""; R=""; Z=""; fi
@@ -60,7 +59,9 @@ cast — установщик (cast + Trivy + Docker Bench).
   --ref REF            ветка или тег репозитория (по умолчанию main)
   --skip-trivy         не ставить Trivy
   --skip-docker-bench  не ставить Docker Bench
-  --with-docker        поставить Docker (пакет docker.io), если его нет
+  --skip-docker        не устанавливать Docker (--no-docker)
+  --skip-python        не ставить Python и venv, использовать имеющиеся (--no-python)
+  --with-docker        ставить Docker, если его нет (по умолчанию)
   --force              перезаписать чужие команды cast/sarbar в /usr/local/bin
   --dry-run            ничего не менять, только показать, что было бы сделано
   -h, --help           эта справка
@@ -80,6 +81,8 @@ while [ "$#" -gt 0 ]; do
         --list-versions)     LIST_VERSIONS=1 ;;
         --skip-trivy)        WANT_TRIVY=0 ;;
         --skip-docker-bench) WANT_BENCH=0 ;;
+        --skip-docker|--no-docker) WANT_DOCKER=0 ;;
+        --skip-python|--no-python) WANT_PYTHON=0 ;;
         --with-docker)       WANT_DOCKER=1 ;;
         --force)             FORCE=1 ;;
         --dry-run)           DRY=1 ;;
@@ -129,35 +132,84 @@ step "Проверка системы"
 [ "$(uname -s)" = "Linux" ] || die "установщик рассчитан на Linux (у вас: $(uname -s))"
 
 HAVE_APT=0; command -v apt-get >/dev/null 2>&1 && HAVE_APT=1
-command -v curl >/dev/null 2>&1 || die "нужен curl"
-command -v tar  >/dev/null 2>&1 || die "нужен tar"
+if [ "$DRY" -eq 0 ] && [ "${#SUDO[@]}" -gt 0 ]; then
+    sudo -v || die "нужны права администратора. После добавления в группу sudo войдите в систему заново."
+fi
 
-PY="$(command -v python3 || true)"
-[ -n "$PY" ] || die "не найден python3"
-"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
-    || die "нужен Python 3.11 или новее (у вас: $("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])'))"
-ok "Python $("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])'), apt: $([ "$HAVE_APT" -eq 1 ] && echo да || echo нет)"
-
-if ! "$PY" -c 'import venv, ensurepip' >/dev/null 2>&1; then
-    if [ "$HAVE_APT" -eq 1 ]; then
-        warn "не хватает python3-venv — ставлю"
-        priv apt-get install -y python3-venv
-    else
-        die "в вашем Python нет модуля venv; поставьте его средствами дистрибутива"
+APT_READY=0
+apt_install() {
+    [ "$HAVE_APT" -eq 1 ] || die "нет apt-get. Установите вручную: $*"
+    if [ "$APT_READY" -eq 0 ]; then
+        priv apt-get update || die "не удалось обновить список пакетов. Проверьте сеть и дождитесь завершения других обновлений."
+        APT_READY=1
     fi
+    # В Debian PackageKit может уже устанавливать обновления. Не снимаем блокировку сами.
+    priv apt-get -o DPkg::Lock::Timeout=120 install --no-remove -y "$@" \
+        || die "не удалось установить $*. Если apt занят, дождитесь окончания обновлений и повторите запуск."
+    hash -r
+}
+
+python_ok() {
+    [ -n "$1" ] && "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null
+}
+has_venv() { "$1" -c 'import venv, ensurepip' >/dev/null 2>&1; }
+choose_python() {
+    local candidate
+    PY=""
+    # Сначала ищем полностью готовый интерпретатор, затем подходящий без venv.
+    for candidate in "$(command -v python3 || true)" /usr/bin/python3; do
+        python_ok "$candidate" || continue
+        PY="$candidate"
+        if has_venv "$PY"; then return 0; fi
+    done
+    return 1
+}
+
+if ! choose_python; then
+    [ "$WANT_PYTHON" -eq 1 ] || die "--skip-python требует готовый Python 3.11+ с venv и ensurepip"
+    if [ -n "$PY" ]; then
+        apt_install python3-venv
+    else
+        apt_install python3 python3-venv
+    fi
+    if [ "$DRY" -eq 0 ]; then
+        choose_python || die "нужен Python 3.11+ с venv и ensurepip. Проверьте версии python3 и python3-venv."
+    fi
+fi
+if [ -n "$PY" ] && has_venv "$PY"; then ok "$("$PY" --version), venv и ensurepip"; fi
+command -v curl >/dev/null 2>&1 || apt_install curl ca-certificates
+command -v tar >/dev/null 2>&1 || apt_install tar
+command -v gzip >/dev/null 2>&1 || apt_install gzip
+command -v perl >/dev/null 2>&1 || apt_install perl-base
+if [ "$WANT_DOCKER" -eq 1 ] && [ "$HAVE_APT" -eq 1 ] && ! command -v mkfs.ext4 >/dev/null && [ ! -x /sbin/mkfs.ext4 ]; then
+    apt_install e2fsprogs
 fi
 
 # ------------------------------------------------------------ Docker
 step "Docker"
 if command -v docker >/dev/null 2>&1; then
     ok "найден: $(docker --version 2>/dev/null || echo docker)"
-elif [ "$WANT_DOCKER" -eq 1 ] && [ "$HAVE_APT" -eq 1 ]; then
-    priv apt-get install -y docker.io
-    priv systemctl enable --now docker || warn "не удалось включить службу docker"
+elif [ "$WANT_DOCKER" -eq 0 ]; then
+    ok "установка пропущена (--skip-docker)"
+elif [ "$HAVE_APT" -eq 1 ]; then
+    apt_install docker.io
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
+        priv systemctl enable --now docker || warn "не удалось включить службу Docker"
+    fi
 else
-    warn "Docker не найден. cast сканирует образы Docker, поэтому он нужен."
-    warn "Поставить: sudo apt-get install -y docker.io   (или перезапустите установщик с --with-docker)"
+    warn "нет apt-get. Установите Docker вручную для проверки контейнеров и хоста."
 fi
+if [ "$DRY" -eq 0 ] && [ "$WANT_DOCKER" -eq 1 ] && command -v docker >/dev/null; then
+    docker info >/dev/null 2>&1 || priv docker info >/dev/null 2>&1 \
+        || warn "клиент Docker есть, но демон недоступен. Проверьте sudo docker info и состояние службы."
+fi
+
+# В терминале curl рисует полосу на stderr. В журнале остаются этапы и ошибки.
+download() {
+    local meter=-s
+    [ -t 2 ] && meter=--progress-bar
+    curl -fSL "$meter" --connect-timeout 20 --retry 2 -o "$2" "$1"
+}
 
 # ------------------------------------------------------------ Trivy
 install_trivy() {
@@ -176,36 +228,18 @@ install_trivy() {
     fi
     # Репозиторий Trivy публикует единый suite "generic": `lsb_release -sc` на Kali
     # вернул бы kali-rolling, которого в репозитории нет.
-    priv apt-get install -y wget apt-transport-https gnupg ca-certificates
+    apt_install gnupg ca-certificates
     curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key \
         | gpg --dearmor | "${SUDO[@]+"${SUDO[@]}"}" tee /usr/share/keyrings/trivy.gpg >/dev/null
     echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" \
         | "${SUDO[@]+"${SUDO[@]}"}" tee /etc/apt/sources.list.d/trivy.list >/dev/null
-    priv apt-get update
-    priv apt-get install -y trivy
+    APT_READY=0
+    apt_install trivy
     ok "установлен: $(trivy --version 2>/dev/null | head -1)"
 }
 
-setup_cache() {
-    # один кэш базы уязвимостей на всех пользователей (иначе у root и у вас по ~1 ГБ)
-    local dir=/var/cache/cast/trivy
-    if [ "$DRY" -eq 1 ]; then
-        printf '    [dry-run] создать %s (группа docker, права 2775)\n' "$dir"; return
-    fi
-    priv mkdir -p "$dir"
-    if getent group docker >/dev/null 2>&1; then
-        priv chgrp -R docker /var/cache/cast; priv chmod -R g+rwX /var/cache/cast; priv chmod 2775 /var/cache/cast "$dir"
-    else
-        priv chmod 755 /var/cache/cast "$dir"
-    fi
-    ok "общий кэш Trivy: $dir"
-    # чтобы и обычный `trivy` (вне cast) брал тот же кэш, а не качал свою копию базы;
-    # при удалении cast этот файл удаляется, и trivy возвращается к ~/.cache/trivy
-    priv sh -c "printf '%s\n' '# cast: общий кэш базы уязвимостей Trivy' '[ -w /var/cache/cast/trivy ] && export TRIVY_CACHE_DIR=/var/cache/cast/trivy' > /etc/profile.d/cast.sh"
-    ok "переменная TRIVY_CACHE_DIR: /etc/profile.d/cast.sh (действует после нового входа в систему)"
-}
 step "Trivy (поиск уязвимостей в образе)"
-if [ "$WANT_TRIVY" -eq 1 ]; then install_trivy; setup_cache; else ok "пропущено (--skip-trivy)"; fi
+if [ "$WANT_TRIVY" -eq 1 ]; then install_trivy; else ok "пропущено (--skip-trivy)"; fi
 
 # ------------------------------------------------------------ Docker Bench
 install_docker_bench() {
@@ -218,8 +252,8 @@ install_docker_bench() {
         printf '    [dry-run] скачать docker-bench-security %s и распаковать в %s\n' "$DB_REF" "$BENCH_HOME"
         return
     fi
-    curl -fsSL "${DOCKER_BENCH_URL:-https://github.com/docker/docker-bench-security/archive/refs/tags/${DB_REF}.tar.gz}" \
-        -o "$TMP/bench.tgz" || die "не удалось скачать Docker Bench ${DB_REF}"
+    download "${DOCKER_BENCH_URL:-https://github.com/docker/docker-bench-security/archive/refs/tags/${DB_REF}.tar.gz}" \
+        "$TMP/bench.tgz" || die "не удалось скачать Docker Bench ${DB_REF}"
     mkdir -p "$TMP/bench"
     tar -xzf "$TMP/bench.tgz" -C "$TMP/bench" --strip-components=1
     [ -f "$TMP/bench/docker-bench-security.sh" ] || die "в архиве Docker Bench нет docker-bench-security.sh"
@@ -251,11 +285,19 @@ fetch_source() {
             --exclude=build --exclude=.pytest_cache -cf - . | tar -C "$dest" -xf -
     else
         local url="${ARCHIVE_URL:-https://github.com/${REPO}/archive/${REF}.tar.gz}"
-        curl -fsSL "$url" -o "$TMP/cast.tgz" || die "не удалось скачать $url (проверьте репозиторий и ветку)"
+        download "$url" "$TMP/cast.tgz" || die "не удалось скачать $url (проверьте репозиторий и ветку)"
         tar -xzf "$TMP/cast.tgz" -C "$dest" --strip-components=1
         [ -f "$dest/pyproject.toml" ] || die "в скачанном архиве нет pyproject.toml"
     fi
-    printf '%s' "$dest"
+}
+
+cast_stage() {
+    local n="$1" bar="████████████████████" rest="░░░░░░░░░░░░░░░░░░░░"
+    # Полоса этапов отдельно от прогресса передачи данных curl и pip.
+    if [ -t 1 ]; then
+        printf '    %s%s%s%s ' "$G" "${bar:0:$((5*n))}" "$Z" "${rest:$((5*n))}"
+    fi
+    printf '[%s/4] %s\n' "$n" "$2"
 }
 
 install_cast() {
@@ -265,11 +307,28 @@ install_cast() {
         printf '    [dry-run] ссылки %s/cast и %s/sarbar -> %s/venv/bin/\n' "$BIN_DIR" "$BIN_DIR" "$CAST_HOME"
         return
     fi
-    local src
-    src="$(fetch_source)"
+    local src="$TMP/src" python="$CAST_HOME/venv/bin/python"
+    if [ "$LOCAL" -eq 1 ]; then
+        cast_stage 1 "Копирую локальные исходники cast"
+    else
+        cast_stage 1 "Скачиваю исходники cast ($REF)"
+    fi
+    fetch_source
+    cast_stage 2 "Готовлю окружение Python"
     priv mkdir -p "$CAST_HOME"
-    [ -x "$CAST_HOME/venv/bin/python" ] || priv "$PY" -m venv "$CAST_HOME/venv"
-    priv "$CAST_HOME/venv/bin/pip" install --quiet --upgrade --force-reinstall "$src"
+    if ! python_ok "$python" || ! "$python" -m pip --version >/dev/null 2>&1; then
+        priv "$PY" -m venv "$CAST_HOME/venv" || die "не удалось создать окружение Python с pip"
+    fi
+    cast_stage 3 "Устанавливаю cast и зависимости"
+    local progress=off
+    [ -t 1 ] && progress=on
+    priv "$python" -m pip install --progress-bar "$progress" --upgrade "$src"
+    cast_stage 4 "Подключаю команды и примеры"
+    if [ -f "$src/demo/demo.sh" ] && [ -d "$src/demo/files" ]; then
+        priv mkdir -p "$CAST_HOME/demo"
+        priv cp -R "$src/demo/." "$CAST_HOME/demo/"
+        ok "демо и примеры установлены"
+    fi
     ok "cast установлен в $CAST_HOME/venv"
 
     local name dest target
@@ -325,5 +384,15 @@ for name in cast sarbar; do
 done
 
 ok "версия: $("$CAST_HOME/venv/bin/cast" -v 2>/dev/null || echo неизвестна)"
-printf '\n%sГотово.%s Попробуйте:\n\n    sudo cast scan alpine:3.19\n    cast -h\n\n' "$G$B" "$Z"
-printf 'sudo нужен, потому что Docker и Docker Bench требуют доступа к демону Docker.\n'
+printf '\n%sГотово.%s Попробуйте: cast -h или cast engines\n' "$G$B" "$Z"
+if command -v docker >/dev/null 2>&1; then
+    printf 'Для проверки Docker-хоста: sudo cast scan host\n'
+fi
+
+if [ -f "$CAST_HOME/demo/demo.sh" ]; then
+    printf 'Запуск демо от обычного пользователя: bash %s/demo/demo.sh\n' "$CAST_HOME"
+    printf 'Демо само запросит sudo. Вступать в группу docker не требуется.\n'
+fi
+if [ -f /etc/profile.d/cast.sh ]; then
+    warn "Старая настройка /etc/profile.d/cast.sh сохранена. Проверьте TRIVY_CACHE_DIR перед переносом базы."
+fi

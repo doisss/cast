@@ -159,6 +159,8 @@ def test_docker_bench_host_and_container_arguments(monkeypatch, tmp_path):
     assert calls[0] == []   # хост = весь скрипт, как при прямом запуске
     assert calls[1] == ["-c", CONTAINER_GROUPS, "-i", "^hello$"]
     assert scanner.version() == "1.6.0"
+    (tmp_path / ".cast-ref").write_text("v1.6.1\n")
+    assert scanner.version() == "1.6.1"
     with pytest.raises(ScannerError):
         scanner.scan_target(Target("fs", "."))
 
@@ -244,7 +246,30 @@ def test_host_check_is_shown_only_on_first_scan(monkeypatch, tmp_path, capsys):
 def test_host_check_retried_if_it_failed(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("CAST_STATE_DIR", str(tmp_path / "st"))
     _patch_engines(monkeypatch, bench_error="нет доступа к Docker-демону")
-    cli.main(["scan", "alpine:3.19"])
+    assert cli.main(["scan", "alpine:3.19"]) == 0
+    out = capsys.readouterr().out
+    assert "Дополнительная проверка хоста" in out and "нет доступа" in out
+    assert "Проверка НЕ выполнена" not in out
+    assert not state.host_check_done()
+
+
+def test_demo_host_only_on_explicit_step(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("CAST_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("CAST_SKIP_AUTO_HOST", "1")
+    _patch_engines(monkeypatch)
+    assert cli.main(["scan", "alpine:3.19"]) == 0
+    assert "Docker-хоста" not in capsys.readouterr().out
+    assert not state.host_check_done()
+    assert cli.main(["scan", "host"]) == 0
+    assert state.host_check_done()
+
+
+def test_failed_main_scan_does_not_trigger_extra_host(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("CAST_STATE_DIR", str(tmp_path))
+    _patch_engines(monkeypatch)
+    monkeypatch.setattr(FakeTrivy, "error", "ошибка сканера")
+    assert cli.main(["scan", "alpine:3.19"]) == 2
+    assert "Сканирование образа НЕ выполнено" in capsys.readouterr().out
     assert not state.host_check_done()
 
 
@@ -301,3 +326,13 @@ def test_argument_errors_are_in_russian(capsys):
     with pytest.raises(SystemExit):
         main(["host"])
     assert "cast scan host" in capsys.readouterr().err
+
+def test_bench_missing_file_keeps_info_without_invalid_command(monkeypatch, tmp_path):
+    monkeypatch.setattr("cast.scanners.docker_bench.locate_script", lambda: tmp_path / "bench.sh")
+    bench = DockerBenchScanner()
+    bench.remediation = {"1.1.8": ("auditctl -w  -p wa", "")}
+    raw = "[INFO] 1.1.8 - Audit Docker socket (Automated)\n[INFO] * File not found\n"
+    monkeypatch.setattr(bench, "_run", lambda *args: raw)
+    finding, = bench.scan_target(Target("host", "host"))
+    assert finding.status == "INFO" and finding.details == ["File not found"]
+    assert not finding.remediation

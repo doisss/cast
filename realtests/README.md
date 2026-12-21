@@ -13,7 +13,7 @@ bash realtests/teardown.sh   # убрать кластер (с --all — ещё 
 
 На чистом Debian/Ubuntu/Kali `setup.sh` сам ставит то, чего нет: curl, cast с Trivy и
 Docker Bench (через `install.sh --local` из этой же копии репозитория) и Docker.
-Без кластера: `setup.sh --no-cluster`, тогда `run.sh` пропускает его проверку.
+Без кластера: `setup.sh --no-cluster`, затем `bash run.sh --skip-cluster`.
 
 | Скрипт | Что делает |
 |---|---|
