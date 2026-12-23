@@ -43,7 +43,7 @@ if [ -t 1 ]; then B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; Z=$
 step() { printf '\n%s==> %s%s\n' "$B" "$*" "$Z"; }
 ok()   { printf '    %s✓%s %s\n' "$G" "$Z" "$*"; }
 warn() { printf '    %s!%s %s\n' "$Y" "$Z" "$*" >&2; }
-die()  { printf '%sОшибка:%s %s\n' "$R" "$Z" "$*" >&2; exit 1; }
+die()  { if [ -n "${status_pid:-}" ]; then stop_status; fi; printf '%sОшибка:%s %s\n' "$R" "$Z" "$*" >&2; exit 1; }
 
 usage() {
     cat <<'EOF'
@@ -118,7 +118,16 @@ run() {
 priv() { run ${SUDO[@]+"${SUDO[@]}"} "$@"; }
 
 TMP=""
+status_pid=""
+stop_status() {
+    [ -n "$status_pid" ] || return 0
+    kill "$status_pid" 2>/dev/null || true
+    wait "$status_pid" 2>/dev/null || true
+    status_pid=""
+    printf '\r\033[K' >&2
+}
 cleanup() {
+    stop_status
     [ -n "$TMP" ] || return 0
     # pip под sudo мог создать в папке сборки файлы root — тогда удаляем тоже от root
     rm -rf "$TMP" 2>/dev/null || "${SUDO[@]}" rm -rf "$TMP" 2>/dev/null || true
@@ -207,7 +216,7 @@ fi
 # В терминале curl рисует полосу на stderr. В журнале остаются этапы и ошибки.
 download() {
     local meter=-s
-    [ -t 2 ] && meter=--progress-bar
+    [ -t 2 ] && [ -z "$status_pid" ] && meter=--progress-bar
     curl -fSL "$meter" --connect-timeout 20 --retry 2 -o "$2" "$1"
 }
 
@@ -316,13 +325,26 @@ fetch_source() {
     fi
 }
 
-cast_stage() {
-    local n="$1" bar="████████████████████" rest="░░░░░░░░░░░░░░░░░░░░"
-    # Полоса этапов отдельно от прогресса передачи данных curl и pip.
-    if [ -t 1 ]; then
-        printf '    %s%s%s%s ' "$G" "${bar:0:$((5*n))}" "$Z" "${rest:$((5*n))}"
+# Размер архива GitHub часто неизвестен. Показываем реальные байты и время.
+cast_status() {
+    stop_status
+    if [ ! -t 2 ] || [ "${TERM:-}" = dumb ]; then
+        printf '    %s\n' "$1"
+        return
     fi
-    printf '[%s/4] %s\n' "$n" "$2"
+    (
+        local frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' i=0 size="" bytes
+        while :; do
+            if [ "${2:-}" = download ] && [ -f "$TMP/cast.tgz" ]; then
+                bytes=$(stat -c %s "$TMP/cast.tgz" 2>/dev/null || echo 0)
+                size=" · $((bytes / 1024)) КиБ"
+            fi
+            printf '\r\033[K    %s%s%s %s%s · %d с' "$G" "${frames:i%10:1}" "$Z" "$1" "$size" "$((SECONDS - started))" >&2
+            i=$((i + 1))
+            sleep 0.12
+        done
+    ) &
+    status_pid=$!
 }
 
 install_cast() {
@@ -332,23 +354,21 @@ install_cast() {
         printf '    [dry-run] ссылки %s/cast и %s/sarbar -> %s/venv/bin/\n' "$BIN_DIR" "$BIN_DIR" "$CAST_HOME"
         return
     fi
-    local src="$TMP/src" python="$CAST_HOME/venv/bin/python"
+    local started=$SECONDS src="$TMP/src" python="$CAST_HOME/venv/bin/python"
     if [ "$LOCAL" -eq 1 ]; then
-        cast_stage 1 "Копирую локальные исходники cast"
+        cast_status "Копирую локальные исходники cast"
     else
-        cast_stage 1 "Скачиваю исходники cast ($REF)"
+        cast_status "Скачиваю исходники cast ($REF)" download
     fi
     fetch_source
-    cast_stage 2 "Готовлю окружение Python"
+    cast_status "Готовлю окружение Python"
     priv mkdir -p "$CAST_HOME"
     if ! python_ok "$python" || ! "$python" -m pip --version >/dev/null 2>&1; then
         priv "$PY" -m venv "$CAST_HOME/venv" || die "не удалось создать окружение Python с pip"
     fi
-    cast_stage 3 "Устанавливаю cast и зависимости"
-    local progress=off
-    [ -t 1 ] && progress=on
-    priv "$python" -m pip install --progress-bar "$progress" --upgrade "$src"
-    cast_stage 4 "Подключаю команды и примеры"
+    cast_status "Устанавливаю cast и зависимости"
+    priv "$python" -m pip install --quiet --progress-bar off --upgrade "$src"
+    stop_status
     if [ -f "$src/demo/demo.sh" ] && [ -d "$src/demo/files" ]; then
         priv mkdir -p "$CAST_HOME/demo"
         priv cp -R "$src/demo/." "$CAST_HOME/demo/"

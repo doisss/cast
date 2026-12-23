@@ -500,7 +500,21 @@ class TrivyScanner(Scanner):
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 with tarfile.open(Path(target.value).expanduser()) as tar:
-                    tar.extractall(tmp, filter="data")
+                    # В старых сборках Python нет filter="data". В пустой
+                    # каталог копируем только содержимое обычных файлов OCI.
+                    for entry in tar:
+                        relative = Path(entry.name)
+                        if relative.is_absolute() or ".." in relative.parts:
+                            raise tarfile.TarError("недопустимый путь в архиве OCI")
+                        dest = Path(tmp) / relative
+                        if entry.isdir():
+                            dest.mkdir(parents=True, exist_ok=True)
+                        elif entry.isfile():
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            with tar.extractfile(entry) as source, dest.open("xb") as output:
+                                shutil.copyfileobj(source, output)
+                        else:
+                            raise tarfile.TarError("ссылки и специальные файлы в архиве OCI запрещены")
             except (tarfile.TarError, OSError) as exc:
                 raise ScannerError(f"не удалось распаковать архив {target.value}: {exc}") from exc
             cmd = self.command(binary, target)

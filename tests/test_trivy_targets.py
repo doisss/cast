@@ -14,6 +14,7 @@ from cast.pipeline import run_scan
 from cast.report import console as console_report
 from cast.report import json_report
 from cast.report.sections import section_title
+from cast.scanners.base import ScannerError
 from cast.scanners.trivy import TrivyScanner, _explain_failure
 from cast.targets import Target, TargetError, resolve_target
 from tests.test_targets import FakeDocker
@@ -312,6 +313,21 @@ def test_empty_compose_report_does_not_claim_no_problems():
     assert "Проблем не найдено" not in out and "правилам cast для Docker Compose" in out
     html = html_report.render_html(result)
     assert "Проблем не найдено" not in html and "правилам cast для Docker Compose" in html
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("../outside", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE),
+    ("link", tarfile.SYMTYPE), ("hard", tarfile.LNKTYPE), ("fifo", tarfile.FIFOTYPE),
+])
+def test_oci_rejects_unsafe_entries(tmp_path, name, kind):
+    archive = tmp_path / "oci.tar"
+    with tarfile.open(archive, "w") as tar:
+        entry = tarfile.TarInfo(name)
+        entry.type = kind
+        entry.linkname = "index.json"
+        tar.addfile(entry)
+    with pytest.raises(ScannerError, match="не удалось распаковать"):
+        TrivyScanner()._scan_oci_archive("trivy", Target("archive", str(archive)))
 
 
 def test_oci_archive_without_manifest_is_unpacked_for_trivy(trivy_cmds, here):

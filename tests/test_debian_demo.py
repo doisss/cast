@@ -80,7 +80,9 @@ def test_clean_install(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "python3 python3-venv" in log and "docker.io" in log and "curl" in log
     assert "DPkg::Lock::Timeout=120" in log and log.count("update") == 1
-    assert "[1/4]" in r.stdout and "[4/4]" in r.stdout
+    assert "[1/4]" not in r.stdout and "[4/4]" not in r.stdout
+    assert "Копирую локальные исходники cast" in r.stdout
+    assert "Устанавливаю cast и зависимости" in r.stdout
     assert (tmp_path / "opt/demo/cluster.sh").is_file()
     assert (tmp_path / "opt/demo/files/deploy.yaml").is_file()
     assert (tmp_path / "bin/cast").is_file()
